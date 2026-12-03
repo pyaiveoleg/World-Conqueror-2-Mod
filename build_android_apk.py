@@ -9,7 +9,7 @@ Replaces the manual "open it in APK Editor Studio and click Save" step. It:
   3. repacks with apktool                            (build)
   4. zipaligns + signs (v1+v2+v3)                    (sign)
 
-and leaves you with an installable `wc2_mod_signed.apk`.
+and leaves you with an installable `wc2_mod_latest.apk`.
 
 WHY A FIXED KEYSTORE MATTERS (this is half of the save fix)
 -----------------------------------------------------------
@@ -38,7 +38,7 @@ Examples
   python build_android_apk.py
   python build_android_apk.py --signer android-sdk
   python build_android_apk.py --uber tools/uber-apk-signer.jar
-  python build_android_apk.py --apk wc2.apk --out wc2_mod_signed.apk
+  python build_android_apk.py --apk wc2.apk --out wc2_mod_latest.apk
 """
 from __future__ import annotations
 
@@ -55,9 +55,11 @@ ROOT = Path(__file__).resolve().parent
 APKTOOL = ROOT / "apktool.jar"
 PATCHES_DIR = ROOT / "patches"
 
-# Patches applied to the unpacked tree, in order. add_battle goes last because
+# Patches applied to the unpacked tree, in order. save_persistence_fix runs
+# first so infinite_money hooks cleanly after it; add_battle goes last because
 # it (re)seeds the lib/*.so.orig backups it keys off.
 PATCH_ORDER = (
+    "save_persistence_fix.py",
     "infinite_money.py",
     "unlock_all_battles.py",
     "commander_reset.py",
@@ -151,7 +153,26 @@ def apply_patches(work: Path) -> None:
 def build(work: Path, unsigned: Path) -> None:
     print(f"[3/4] build -> {unsigned.name}")
     unsigned.parent.mkdir(parents=True, exist_ok=True)
-    apktool(["b", str(work), "-o", str(unsigned)])
+    # Keep .so.orig backups in wc2_unpacked/ for manual re-runs, but exclude
+    # them from the repacked APK so it doesn't ship ~8.5 MB of dead files.
+    hold_dir = ROOT / "build" / "_so_orig_hold"
+    if hold_dir.exists():
+        shutil.rmtree(hold_dir)
+    moved_origs: list[tuple[Path, Path]] = []
+    for orig in sorted(work.glob("lib/*/*.so.orig")):
+        rel = orig.relative_to(work)
+        dst = hold_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(orig), str(dst))
+        moved_origs.append((orig, dst))
+    try:
+        apktool(["b", str(work), "-o", str(unsigned)])
+    finally:
+        for orig, dst in moved_origs:
+            if dst.exists():
+                shutil.move(str(dst), str(orig))
+        if hold_dir.exists():
+            shutil.rmtree(hold_dir, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -279,7 +300,7 @@ def sign(unsigned: Path, out: Path, keystore: Path, choice: str, uber_path: str 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build + sign the modded WC2 APK (no UI).")
     ap.add_argument("--apk", default="wc2.apk", help="input/original APK (default wc2.apk)")
-    ap.add_argument("--out", default="wc2_mod_signed.apk", help="output signed APK")
+    ap.add_argument("--out", default="wc2_mod_latest.apk", help="output signed APK (default wc2_mod_latest.apk)")
     ap.add_argument("--work", default="wc2_unpacked", help="apktool work dir")
     ap.add_argument("--keystore", default="wc2.keystore", help="stable signing keystore")
     ap.add_argument("--signer", choices=["auto", "android-sdk", "uber", "jarsigner"],
